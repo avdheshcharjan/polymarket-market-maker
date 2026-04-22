@@ -154,6 +154,8 @@ def _run_duckdb(
     cache_dir: Path,
     min_fills_per_market: int | None,
 ) -> dict[str, object]:
+    import time
+
     import duckdb
 
     if source_kind not in ("quant", "orderfilled"):
@@ -166,149 +168,228 @@ def _run_duckdb(
 
     tmp_dir = cache_dir / ".duckdb_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
+    # Clean up any stage artifacts from a previous crashed run so that the
+    # COPY statements below do not trip on "file already exists".
+    for _stale in tmp_dir.glob("stage*.parquet"):
+        _stale.unlink(missing_ok=True)
     out_path = cache_dir / "maker_scorecard.parquet"
 
+    def _log_stage(name: str, t_start: float, extra: str = "") -> None:
+        elapsed = time.monotonic() - t_start
+        suffix = f" | {extra}" if extra else ""
+        print(f"[duckdb] {name}: {elapsed:6.1f}s{suffix}", flush=True)
+
     con = duckdb.connect()
-    con.execute(f"SET memory_limit='12GB'")
+    # Conservative thread count — ASOF JOINs at this scale scale out poorly
+    # with high parallelism because each thread builds a partial hash table.
+    # 2 threads × ~8 GB partial = 16 GB spill budget per ASOF, survivable on
+    # 60-80 GB free disk.
+    con.execute("SET threads=2")
+    con.execute("SET memory_limit='10GB'")
     con.execute(f"SET temp_directory='{tmp_dir}'")
     con.execute("SET preserve_insertion_order=false")
 
-    # Build the canonical view. Detect whether the input already has canonical
-    # columns (fixture) or needs the quant-specific mapping.
+    # Detect raw vs canonical schema.
     schema = con.execute(
         f"DESCRIBE SELECT * FROM read_parquet('{source_file}')"
     ).fetchall()
     col_names = {row[0] for row in schema}
     canonical_needed = not set(CANONICAL_COLUMNS).issubset(col_names)
 
+    # ------------------------------------------------------------------
+    # Stage 1: materialize canonical schema to parquet.
+    #
+    # Two wins:
+    #   1. Hash market_id string → int64 once. Every downstream join + group
+    #      operates on 8-byte ints instead of variable-length strings. DuckDB
+    #      hash tables are ~4x smaller on int64 partition keys.
+    #   2. Applies row-level filters (self-match, price bounds, size > 0)
+    #      once. Every downstream pass reads a smaller dataset.
+    # ------------------------------------------------------------------
+    canonical_path = tmp_dir / "stage1_canonical.parquet"
     if canonical_needed:
-        # quant.parquet schema → canonical. See docs/SCHEMA.md.
-        # `side` is the taker's direction; invert for maker_side.
-        canonical_sql = f"""
-            CREATE OR REPLACE TEMP VIEW canonical AS
-            SELECT
-                LOWER(maker)                                             AS maker,
-                condition_id                                             AS market_id,
-                CAST(price AS DOUBLE)                                    AS price,
-                CAST(token_amount AS DOUBLE)                             AS yes_amount,
-                CAST(usd_amount AS DOUBLE)                               AS usdc_amount,
-                CAST(timestamp AS BIGINT)                                AS timestamp,
-                CASE WHEN side = 'BUY' THEN 'SELL_YES' ELSE 'BUY_YES' END AS maker_side
-            FROM read_parquet('{source_file}')
-            WHERE maker != taker
+        canonical_project = """
+            LOWER(maker)                                              AS maker,
+            hash(condition_id)                                        AS market_id,
+            CAST(price AS DOUBLE)                                     AS price,
+            CAST(token_amount AS DOUBLE)                              AS yes_amount,
+            CAST(usd_amount AS DOUBLE)                                AS usdc_amount,
+            CAST(timestamp AS BIGINT)                                 AS timestamp,
+            CASE WHEN side = 'BUY' THEN 'SELL_YES' ELSE 'BUY_YES' END AS maker_side
+        """
+        filter_clause = """
+            maker != taker
               AND price > 0 AND price < 1
               AND token_amount > 0 AND usd_amount > 0
         """
     else:
-        canonical_sql = f"""
-            CREATE OR REPLACE TEMP VIEW canonical AS
-            SELECT
-                maker,
-                market_id,
-                CAST(price AS DOUBLE)        AS price,
-                CAST(yes_amount AS DOUBLE)   AS yes_amount,
-                CAST(usdc_amount AS DOUBLE)  AS usdc_amount,
-                CAST(timestamp AS BIGINT)    AS timestamp,
-                maker_side
-            FROM read_parquet('{source_file}')
+        # Fixture path: already canonical. Hash the (string) market_id for
+        # parity with the real-data path.
+        canonical_project = """
+            maker,
+            hash(market_id)              AS market_id,
+            CAST(price AS DOUBLE)        AS price,
+            CAST(yes_amount AS DOUBLE)   AS yes_amount,
+            CAST(usdc_amount AS DOUBLE)  AS usdc_amount,
+            CAST(timestamp AS BIGINT)    AS timestamp,
+            maker_side
         """
-    con.execute(canonical_sql)
+        filter_clause = "TRUE"
 
-    # Apply min_fills_per_market as a second view if requested.
+    t0 = time.monotonic()
     if min_fills_per_market is not None and min_fills_per_market > 0:
+        # Nested CTE: compute canonical rows, then keep only markets with
+        # >= N fills. One pass over the source parquet.
         con.execute(f"""
-            CREATE OR REPLACE TEMP VIEW canonical_filtered AS
-            SELECT * FROM canonical
-            WHERE market_id IN (
-                SELECT market_id FROM canonical
-                GROUP BY market_id
-                HAVING COUNT(*) >= {int(min_fills_per_market)}
-            )
+            COPY (
+                WITH base AS (
+                    SELECT {canonical_project}
+                    FROM read_parquet('{source_file}')
+                    WHERE {filter_clause}
+                ),
+                big_markets AS (
+                    SELECT market_id
+                    FROM base
+                    GROUP BY market_id
+                    HAVING COUNT(*) >= {int(min_fills_per_market)}
+                )
+                SELECT base.*
+                FROM base
+                JOIN big_markets USING (market_id)
+            ) TO '{canonical_path}' (FORMAT PARQUET)
         """)
-        base_view = "canonical_filtered"
     else:
-        base_view = "canonical"
+        con.execute(f"""
+            COPY (
+                SELECT {canonical_project}
+                FROM read_parquet('{source_file}')
+                WHERE {filter_clause}
+            ) TO '{canonical_path}' (FORMAT PARQUET)
+        """)
 
     # Empty-input guard.
-    row_count = con.execute(f"SELECT COUNT(*) FROM {base_view}").fetchone()[0]
+    row_count = con.execute(
+        f"SELECT COUNT(*) FROM read_parquet('{canonical_path}')"
+    ).fetchone()[0]
     if row_count == 0:
         raise ValueError(
-            f"{base_view} is empty after filtering; refusing to compute metrics"
+            "canonical dataset is empty after filtering; refusing to compute metrics"
         )
+    _log_stage("stage1 canonical", t0, extra=f"{row_count:,} rows")
 
-    # Compute rolling 5-min VWAP mid per market (window function).
-    # weight by yes_amount (share equivalent), matching the Polars estimator.
-    with_mid_sql = f"""
-        CREATE OR REPLACE TEMP VIEW with_mid AS
-        SELECT
-            *,
-            SUM(price * yes_amount) OVER (
+    # ------------------------------------------------------------------
+    # Stage 2: compute rolling 5-min VWAP mid per market and materialize.
+    # Also compute final_mid per market AND a narrow right-side table for
+    # the ASOF joins in stage 3 (see eng review finding 4).
+    # ------------------------------------------------------------------
+    t0 = time.monotonic()
+    with_mid_path = tmp_dir / "stage2_with_mid.parquet"
+    con.execute(f"""
+        COPY (
+            SELECT
+                *,
+                SUM(price * yes_amount) OVER w
+                / NULLIF(SUM(yes_amount) OVER w, 0) AS mid
+            FROM read_parquet('{canonical_path}')
+            WINDOW w AS (
                 PARTITION BY market_id
                 ORDER BY timestamp
                 RANGE BETWEEN {MID_WINDOW_SECONDS} PRECEDING AND CURRENT ROW
             )
-            /
-            NULLIF(
-                SUM(yes_amount) OVER (
-                    PARTITION BY market_id
-                    ORDER BY timestamp
-                    RANGE BETWEEN {MID_WINDOW_SECONDS} PRECEDING AND CURRENT ROW
-                ),
-                0
-            ) AS mid
-        FROM {base_view}
-    """
-    con.execute(with_mid_sql)
-
-    # Stage 1: materialize with_mid to parquet so subsequent ASOF joins stream
-    # instead of re-executing the window function. Also computes final_mid per
-    # market in the same pass.
-    stage1_path = tmp_dir / "stage1_with_mid.parquet"
-    con.execute(f"""
-        COPY (SELECT * FROM with_mid) TO '{stage1_path}' (FORMAT PARQUET)
+        ) TO '{with_mid_path}' (FORMAT PARQUET)
     """)
+    # Drop canonical_path; with_mid_path has everything we need.
+    canonical_path.unlink()
+    _log_stage("stage2 rolling mid", t0)
 
-    final_mid_path = tmp_dir / "final_mid.parquet"
+    t0 = time.monotonic()
+    final_mid_path = tmp_dir / "stage2_final_mid.parquet"
     con.execute(f"""
         COPY (
             SELECT market_id, LAST(mid ORDER BY timestamp) AS final_mid
-            FROM read_parquet('{stage1_path}')
+            FROM read_parquet('{with_mid_path}')
             GROUP BY market_id
         ) TO '{final_mid_path}' (FORMAT PARQUET)
     """)
+    _log_stage("stage2 final_mid", t0)
 
-    # Stage 2: one ASOF pass per horizon. Each pass adds a markout_{h}s column
-    # and writes to a new parquet. After all horizons, we have a single parquet
-    # with all markout columns attached, ready for the final group_by.
-    current_path = stage1_path
-    for h in HORIZONS:
-        next_path = tmp_dir / f"stage2_markout_{h}s.parquet"
-        # ASOF LEFT JOIN picks the latest future_ts <= timestamp + h. We also
-        # require future_ts > timestamp to prevent a fill from being its own
-        # future (would zero out the markout for last-in-market trades).
-        con.execute(f"""
-            COPY (
-                SELECT
-                    t1.*,
-                    CASE
-                        WHEN t2.future_ts IS NULL THEN NULL
-                        WHEN t2.future_ts <= t1.timestamp THEN NULL
-                        WHEN t1.maker_side = 'BUY_YES'
-                            THEN (t2.future_price - t1.price) * t1.yes_amount
-                        ELSE (t1.price - t2.future_price) * t1.yes_amount
-                    END AS markout_{h}s
-                FROM read_parquet('{current_path}') t1
-                ASOF LEFT JOIN (
-                    SELECT market_id, timestamp AS future_ts, price AS future_price
-                    FROM read_parquet('{stage1_path}')
-                ) t2
-                ON t1.market_id = t2.market_id AND t2.future_ts <= t1.timestamp + {h}
-            ) TO '{next_path}' (FORMAT PARQUET)
-        """)
-        current_path = next_path
+    # Narrow right-side parquet for the 5 ASOF joins in stage 3. Without this,
+    # each ASOF scans with_mid_path (8 columns × 568M rows ≈ 28 GB). The right
+    # side only needs 3 columns (market_id, future_ts, future_price), so the
+    # narrow parquet is ~7 GB instead of 28 GB, and DuckDB can reuse the file
+    # across all 5 ASOFs cheaply.
+    t0 = time.monotonic()
+    right_side_path = tmp_dir / "stage2_right_side.parquet"
+    con.execute(f"""
+        COPY (
+            SELECT market_id, timestamp AS future_ts, price AS future_price
+            FROM read_parquet('{with_mid_path}')
+            ORDER BY market_id, future_ts
+        ) TO '{right_side_path}' (FORMAT PARQUET)
+    """)
+    _log_stage("stage2 right-side cache", t0)
 
-    # Stage 3: final aggregation. Join final_mid in, compute signed PnL
+    # ------------------------------------------------------------------
+    # Stage 3: all 5 markouts in one SELECT using forward-ASOF semantics.
+    #
+    # ASOF LEFT JOIN with `r.future_ts >= t.timestamp + 1` picks the smallest
+    # future_ts strictly greater than t.timestamp. This avoids the self-match
+    # bug where a row's own timestamp would be matched as its "future":
+    # backward-ASOF on `r.future_ts <= t.timestamp + h` would pick self first,
+    # discarding a genuinely later fill that also lies within the horizon.
+    #
+    # The CASE expression then filters out matches outside the horizon
+    # (future_ts > timestamp + h) or missing entirely (no strictly-later fill
+    # in the market). See eng-review finding 6.
+    # ------------------------------------------------------------------
+    asof_joins = "\n".join(
+        f"""
+        ASOF LEFT JOIN (
+            SELECT market_id, future_ts, future_price
+            FROM read_parquet('{right_side_path}')
+        ) r{i}
+        ON t.market_id = r{i}.market_id AND t.timestamp + 1 <= r{i}.future_ts
+        """
+        for i in range(len(HORIZONS))
+    )
+    markout_case_exprs = ",\n".join(
+        f"""
+        CASE
+            WHEN r{i}.future_ts IS NULL OR r{i}.future_ts > t.timestamp + {h} THEN NULL
+            WHEN t.maker_side = 'BUY_YES'
+                THEN (r{i}.future_price - t.price) * t.yes_amount
+            ELSE (t.price - r{i}.future_price) * t.yes_amount
+        END AS markout_{h}s
+        """
+        for i, h in enumerate(HORIZONS)
+    )
+    t0 = time.monotonic()
+    with_markouts_path = tmp_dir / "stage3_with_markouts.parquet"
+    con.execute(f"""
+        COPY (
+            SELECT
+                t.maker,
+                t.market_id,
+                t.timestamp,
+                t.price,
+                t.yes_amount,
+                t.usdc_amount,
+                t.maker_side,
+                t.mid,
+                {markout_case_exprs}
+            FROM read_parquet('{with_mid_path}') t
+            {asof_joins}
+        ) TO '{with_markouts_path}' (FORMAT PARQUET)
+    """)
+    with_mid_path.unlink()
+    right_side_path.unlink()
+    _log_stage("stage3 markouts (5 ASOFs)", t0)
+
+    # ------------------------------------------------------------------
+    # Stage 4: final aggregation. Join final_mid in, compute signed PnL
     # contributions, group by maker, write scorecard.
+    # ------------------------------------------------------------------
+    t0 = time.monotonic()
     markout_avg_exprs = ", ".join(
         f"AVG(markout_{h}s) AS markout_{h}s" for h in HORIZONS
     )
@@ -333,7 +414,7 @@ def _run_duckdb(
                         * (CASE WHEN e.maker_side = 'BUY_YES' THEN  e.yes_amount
                                                               ELSE -e.yes_amount END)
                         AS _hold_contrib
-                FROM read_parquet('{current_path}') e
+                FROM read_parquet('{with_markouts_path}') e
                 LEFT JOIN read_parquet('{final_mid_path}') f USING (market_id)
             ),
             by_maker AS (
@@ -371,11 +452,11 @@ def _run_duckdb(
     row_count = con.execute(
         f"SELECT COUNT(*) FROM read_parquet('{out_path}')"
     ).fetchone()[0]
+    _log_stage("stage4 scorecard", t0, extra=f"{row_count:,} makers")
     con.close()
 
     # Clean up staged parquet (~several GB on real data).
     for f in tmp_dir.glob("stage*.parquet"):
-        f.unlink()
-    (tmp_dir / "final_mid.parquet").unlink(missing_ok=True)
+        f.unlink(missing_ok=True)
 
     return {"scorecard_rows": row_count, "engine": "duckdb"}

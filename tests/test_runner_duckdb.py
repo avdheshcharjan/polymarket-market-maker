@@ -216,3 +216,74 @@ def test_duckdb_min_fills_too_high_raises(tmp_path, fixtures_dir):
             engine="duckdb",
             min_fills_per_market=100_000,
         )
+
+
+# ---------------------------------------------------------------------------
+# ASOF self-match regression (eng-review finding 6)
+# ---------------------------------------------------------------------------
+
+
+def _write_asof_regression_fixture(path) -> None:
+    """Two fills in one market: t=100 @ 0.50 (BUY_YES) and t=105 @ 0.55.
+
+    For maker_a at t=100 with horizon 10s, the genuine future is t=105
+    price=0.55 (not t=100 itself). markout_10s should be
+    (0.55 - 0.50) * 100 = +5.0, not NULL and not 0.
+    """
+    pl.DataFrame(
+        {
+            "maker": ["a", "b"],
+            "market_id": ["m", "m"],
+            "price": [0.50, 0.55],
+            "yes_amount": [100.0, 100.0],
+            "usdc_amount": [50.0, 55.0],
+            "timestamp": [100, 105],
+            "maker_side": ["BUY_YES", "BUY_YES"],
+        }
+    ).write_parquet(path)
+
+
+def test_asof_prefers_genuine_future_over_self_match_duckdb(tmp_path):
+    """Regression: ASOF must pick a strictly-later fill, not the fill itself.
+
+    With a backward-asof + post-null approach (the old code), the short-horizon
+    markout for maker_a would have been NULL because the ASOF would commit to
+    the t=100 row as 'its own future' and then discard it. With the forward-asof
+    fix, ASOF finds the t=105 row directly and markout_10s = +5.0.
+    """
+    canonical_path = tmp_path / "canonical.parquet"
+    _write_asof_regression_fixture(canonical_path)
+    run_metrics(
+        source_file=canonical_path,
+        source_kind="quant",
+        cache_dir=tmp_path,
+        engine="duckdb",
+    )
+    df = pl.read_parquet(tmp_path / "maker_scorecard.parquet")
+    row_a = df.filter(pl.col("maker") == "a").row(0, named=True)
+    assert row_a["markout_10s"] is not None, (
+        "maker 'a' has a genuine t+5s future; markout_10s must not be NULL"
+    )
+    assert abs(row_a["markout_10s"] - 5.0) < 1e-6, (
+        f"expected markout_10s = +5.0 from genuine future; got {row_a['markout_10s']} "
+        "(self-match bug regression?)"
+    )
+    # markout_1s should be NULL: no genuine future within 1s
+    assert row_a["markout_1s"] is None
+
+
+def test_asof_prefers_genuine_future_over_self_match_polars(tmp_path):
+    """Mirror of the DuckDB regression test on the Polars engine."""
+    canonical_path = tmp_path / "canonical.parquet"
+    _write_asof_regression_fixture(canonical_path)
+    run_metrics(
+        source_file=canonical_path,
+        source_kind="quant",
+        cache_dir=tmp_path,
+        engine="polars",
+    )
+    df = pl.read_parquet(tmp_path / "maker_scorecard.parquet")
+    row_a = df.filter(pl.col("maker") == "a").row(0, named=True)
+    assert row_a["markout_10s"] is not None
+    assert abs(row_a["markout_10s"] - 5.0) < 1e-6
+    assert row_a["markout_1s"] is None

@@ -21,7 +21,13 @@ def _cmd_download(args: argparse.Namespace) -> int:
 def _cmd_metrics(args: argparse.Namespace) -> int:
     from pmm.metrics.runner import run_metrics
 
-    stats = run_metrics(args.source_file, args.source_kind, DATA_CACHE)
+    stats = run_metrics(
+        source_file=args.source_file,
+        source_kind=args.source_kind,
+        cache_dir=DATA_CACHE,
+        engine=args.engine,
+        min_fills_per_market=args.min_fills,
+    )
     for k, v in stats.items():
         print(f"{k}: {v}")
     return 0
@@ -38,6 +44,18 @@ def main(argv: list[str] | None = None) -> int:
     met = sub.add_parser("metrics", help="compute maker scorecard from a canonical parquet")
     met.add_argument("--source-file", type=Path, required=True)
     met.add_argument("--source-kind", choices=["quant", "orderfilled"], required=True)
+    met.add_argument(
+        "--engine",
+        choices=["polars", "duckdb"],
+        default=None,
+        help="pipeline engine; default auto (duckdb for >1GB inputs, polars otherwise)",
+    )
+    met.add_argument(
+        "--min-fills",
+        type=int,
+        default=None,
+        help="drop markets with fewer than N fills before metric computation (DuckDB only)",
+    )
     met.set_defaults(func=_cmd_metrics)
 
     args = p.parse_args(argv)

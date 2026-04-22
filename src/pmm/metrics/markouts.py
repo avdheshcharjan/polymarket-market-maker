@@ -48,6 +48,17 @@ def markouts_per_fill(
         .sort(["market_id", "future_ts"])
     )
 
+    # Use forward-asof semantics: find the SMALLEST `future_ts >= timestamp + 1`,
+    # i.e. the nearest genuinely later fill. Then check it lies within horizon
+    # H; otherwise NULL.
+    #
+    # The naive backward-asof ("largest future_ts <= timestamp + h") picks
+    # self-matches when two fills share a timestamp — it returns the fill
+    # itself as its own future, which leaks zero-markout noise into
+    # short-horizon averages. Testing with a post-filter does not fix this:
+    # once the ASOF commits to the self row, a genuinely later fill that was
+    # also within [timestamp, timestamp+h] is lost. Forward-asof fixes both
+    # issues because we only match strictly-later rows in the first place.
     out = lf.sort(["market_id", "timestamp"])
     for h in horizons:
         col = f"markout_{h}s"
@@ -57,23 +68,26 @@ def markouts_per_fill(
             .otherwise(pl.col("price") - pl.col("future_price"))
             * pl.col("yes_amount")
         )
-        # Only count the markout if there is a strictly-later future trade.
-        valid_markout = (
-            pl.when(pl.col("future_ts") > pl.col("timestamp"))
+        within_horizon = (
+            pl.when(
+                pl.col("future_ts").is_not_null()
+                & (pl.col("future_ts") <= pl.col("timestamp") + h)
+                & (pl.col("future_ts") > pl.col("timestamp"))
+            )
             .then(raw_markout)
             .otherwise(pl.lit(None, dtype=pl.Float64))
         )
         out = (
-            out.with_columns((pl.col("timestamp") + h).alias("_target_ts"))
+            out.with_columns((pl.col("timestamp") + 1).alias("_strict_future_ts"))
             .join_asof(
                 future_prices,
-                left_on="_target_ts",
+                left_on="_strict_future_ts",
                 right_on="future_ts",
                 by="market_id",
-                strategy="backward",
+                strategy="forward",
             )
-            .with_columns(valid_markout.alias(col))
-            .drop("_target_ts", "future_price", "future_ts")
+            .with_columns(within_horizon.alias(col))
+            .drop("_strict_future_ts", "future_price", "future_ts")
         )
 
     return out.select(*base_cols, *(f"markout_{h}s" for h in horizons))
