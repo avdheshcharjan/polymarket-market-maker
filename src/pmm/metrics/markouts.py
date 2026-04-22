@@ -6,12 +6,15 @@ same market. Signed so positive = good for the maker:
     BUY_YES : (future_price - price) * yes_amount
     SELL_YES: (price - future_price) * yes_amount
 
-Future price is approximated by the last observed trade price in the same
-market at or before `timestamp + H`, via an as-of join.
+Future price is approximated by the last observed trade price STRICTLY AFTER
+the fill and at or before `timestamp + H`, via an as-of join. Rows with no
+future trade in the horizon (last fill in a market, or same-second ties only)
+get NULL markout — they are excluded from decile aggregation, with `n_fills`
+tracked per horizon so we know how much was dropped.
 
-We use last-trade-price as a mid proxy because the dataset has no quote/book
-snapshot. This is standard microstructure practice when only trades are
-available.
+Using last-trade-price as a mid proxy introduces a small direction bias (the
+observed price incorporates aggressor side). Documented in the methodology
+note. No order-book snapshot is available in the dataset.
 """
 from __future__ import annotations
 
@@ -24,7 +27,14 @@ def markouts_per_fill(
     lf: pl.LazyFrame,
     horizons: Iterable[int] = (1, 10, 60, 600, 3600),
 ) -> pl.LazyFrame:
-    """Attach `markout_{h}s` columns to each fill, one per horizon."""
+    """Attach `markout_{h}s` columns to each fill, one per horizon.
+
+    Self-match prevention: the as-of join picks the last trade with
+    ``future_ts <= timestamp + h``. To prevent a fill from being its own
+    future (which contaminates short-horizon markouts, especially the last
+    trade in a market), we require ``future_ts > timestamp``; otherwise the
+    markout is NULL.
+    """
     horizons = tuple(horizons)
     base_cols = lf.collect_schema().names()
 
@@ -41,6 +51,18 @@ def markouts_per_fill(
     out = lf.sort(["market_id", "timestamp"])
     for h in horizons:
         col = f"markout_{h}s"
+        raw_markout = (
+            pl.when(pl.col("maker_side") == "BUY_YES")
+            .then(pl.col("future_price") - pl.col("price"))
+            .otherwise(pl.col("price") - pl.col("future_price"))
+            * pl.col("yes_amount")
+        )
+        # Only count the markout if there is a strictly-later future trade.
+        valid_markout = (
+            pl.when(pl.col("future_ts") > pl.col("timestamp"))
+            .then(raw_markout)
+            .otherwise(pl.lit(None, dtype=pl.Float64))
+        )
         out = (
             out.with_columns((pl.col("timestamp") + h).alias("_target_ts"))
             .join_asof(
@@ -50,14 +72,7 @@ def markouts_per_fill(
                 by="market_id",
                 strategy="backward",
             )
-            .with_columns(
-                (
-                    pl.when(pl.col("maker_side") == "BUY_YES")
-                    .then(pl.col("future_price") - pl.col("price"))
-                    .otherwise(pl.col("price") - pl.col("future_price"))
-                    * pl.col("yes_amount")
-                ).alias(col)
-            )
+            .with_columns(valid_markout.alias(col))
             .drop("_target_ts", "future_price", "future_ts")
         )
 

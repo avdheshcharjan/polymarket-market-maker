@@ -41,7 +41,9 @@ def test_markouts_sell_yes_negative_when_price_rises():
 
 
 def test_markouts_null_when_no_future_within_horizon():
-    # Only one fill; nothing within horizon. markout must be null.
+    # Only one fill in the market. There is no strictly-later trade to compare
+    # against, so markout must be NULL (not 0 — a fill being its own future
+    # would produce a meaningless 0 markout that biases decile means toward 0).
     df = pl.DataFrame(
         {
             "maker": ["a"],
@@ -53,12 +55,8 @@ def test_markouts_null_when_no_future_within_horizon():
             "maker_side": ["BUY_YES"],
         }
     )
-    # Target at t=110; backward-asof with only one row at t=100 finds self.
-    # That is OK — markout vs self-price is zero, not null. So check the zero case
-    # and also the "no future at all" case below.
     out = markouts_per_fill(df.lazy(), horizons=(10,)).collect()
-    # With only one fill, future_price == price, so markout is 0 (BUY_YES: (0.5-0.5)*100=0).
-    assert out["markout_10s"][0] == 0.0
+    assert out["markout_10s"][0] is None
 
 
 def test_markouts_by_decile_returns_one_row_per_decile_horizon(canonical_small):
