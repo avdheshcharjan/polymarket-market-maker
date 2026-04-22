@@ -13,7 +13,7 @@ import polars as pl
 
 from pmm.metrics.markouts import markouts_per_fill
 from pmm.metrics.midprice import attach_rolling_mid
-from pmm.source import CANONICAL_COLUMNS, to_canonical
+from pmm.source import CANONICAL_COLUMNS, to_canonical_lazy
 from pmm.validate import validate_canonical
 
 HORIZONS = (1, 10, 60, 600, 3600)
@@ -21,13 +21,13 @@ MID_WINDOW_SECONDS = 300
 
 
 def _scan_canonical(source_file: Path, source_kind: str) -> pl.LazyFrame:
-    """Return a LazyFrame in canonical schema.
+    """Return a LazyFrame in canonical schema — no materialization.
 
-    If the file is already canonical (e.g. the test fixture), pass it through
-    to keep everything lazy. If not (real quant.parquet with its native column
-    names), materialize and run to_canonical, then re-lazify. The materialize
-    hit is unavoidable for real data and is what streaming sink_parquet is
-    designed for downstream.
+    Either the file is already canonical (test fixtures) and we just project
+    the canonical columns, or it's real source data (quant.parquet with its
+    native columns) and we run the lazy adapter. Both paths stay fully lazy
+    so `sink_parquet` downstream streams through the 38GB file without ever
+    materializing the fills frame in RAM.
     """
     raw = pl.scan_parquet(source_file)
     raw_cols = set(raw.collect_schema().names())
@@ -35,9 +35,7 @@ def _scan_canonical(source_file: Path, source_kind: str) -> pl.LazyFrame:
         return raw.select(CANONICAL_COLUMNS)
     if source_kind not in ("quant", "orderfilled"):
         raise ValueError(f"unknown source_kind: {source_kind!r}")
-    # Non-canonical real data: adapt, then re-lazify.
-    df = raw.collect()
-    return to_canonical(df, source=source_kind).lazy()
+    return to_canonical_lazy(raw, source=source_kind)
 
 
 def run_metrics(

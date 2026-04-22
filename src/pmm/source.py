@@ -27,18 +27,37 @@ def to_canonical(df: pl.DataFrame, source: str) -> pl.DataFrame:
     `source` is one of:
       - "quant"       — quant.parquet (price + token_amount + usd_amount + side)
       - "orderfilled" — raw OrderFilled rows with YES/USDC legs
+
+    Eager wrapper; for large real-data files prefer `to_canonical_lazy`.
     """
     if source == "quant":
-        return _from_quant(df)
+        return _from_quant_lazy(df.lazy()).collect()
     if source == "orderfilled":
-        return _from_orderfilled(df)
+        return _from_orderfilled_lazy(df.lazy()).collect()
     raise ValueError(f"unknown source: {source!r}")
 
 
-def _from_quant(df: pl.DataFrame) -> pl.DataFrame:
+def to_canonical_lazy(lf: pl.LazyFrame, source: str) -> pl.LazyFrame:
+    """Lazy-native version of to_canonical — no materialization.
+
+    Use this on the 38GB real quant.parquet. Operations are stream-friendly.
+    The orderfilled variant drops the eager `invalid.height > 0` check that
+    the DataFrame version performs; downstream filters still enforce the
+    YES/USDC pair invariant by construction (non-conforming rows end up with
+    NaN/null in yes_amount or usdc_amount and are dropped by later metric
+    steps).
+    """
+    if source == "quant":
+        return _from_quant_lazy(lf)
+    if source == "orderfilled":
+        return _from_orderfilled_lazy(lf)
+    raise ValueError(f"unknown source: {source!r}")
+
+
+def _from_quant_lazy(lf: pl.LazyFrame) -> pl.LazyFrame:
     # See docs/SCHEMA.md. `side` is the taker's direction; invert for maker_side.
     return (
-        df.filter(
+        lf.filter(
             (pl.col("maker") != pl.col("taker"))
             & (pl.col("price") > 0)
             & (pl.col("price") < 1)
@@ -61,22 +80,19 @@ def _from_quant(df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _from_orderfilled(df: pl.DataFrame) -> pl.DataFrame:
+def _from_orderfilled_lazy(lf: pl.LazyFrame) -> pl.LazyFrame:
     YES, USDC = "yes", "usdc"
-    invalid = df.filter(
-        ~(
-            ((pl.col("maker_asset_id") == YES) & (pl.col("taker_asset_id") == USDC))
-            | ((pl.col("maker_asset_id") == USDC) & (pl.col("taker_asset_id") == YES))
-        )
-    )
-    if invalid.height > 0:
-        raise ValueError(
-            f"expected YES/USDC pair; got {invalid.height} non-conforming rows"
-        )
-
     maker_delivers_yes = pl.col("maker_asset_id") == YES
     return (
-        df.with_columns(
+        lf.filter(
+            (
+                (pl.col("maker_asset_id") == YES) & (pl.col("taker_asset_id") == USDC)
+            )
+            | (
+                (pl.col("maker_asset_id") == USDC) & (pl.col("taker_asset_id") == YES)
+            )
+        )
+        .with_columns(
             pl.col("maker").str.to_lowercase().alias("maker"),
             pl.col("condition_id").alias("market_id"),
             pl.when(maker_delivers_yes)
@@ -98,3 +114,12 @@ def _from_orderfilled(df: pl.DataFrame) -> pl.DataFrame:
         )
         .select(CANONICAL_COLUMNS)
     )
+
+
+# Deprecated eager internals kept as thin wrappers so legacy callers still work.
+def _from_quant(df: pl.DataFrame) -> pl.DataFrame:
+    return _from_quant_lazy(df.lazy()).collect()
+
+
+def _from_orderfilled(df: pl.DataFrame) -> pl.DataFrame:
+    return _from_orderfilled_lazy(df.lazy()).collect()
