@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "fsspec>=2026.3.0",
     "huggingface-hub>=1.11.0",
     "kaleido>=1.2.0",
     "matplotlib>=3.10.8",
