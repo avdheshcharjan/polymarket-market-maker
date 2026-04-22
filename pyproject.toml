@@ -1,0 +1,46 @@
+[project]
+name = "pmm"
+version = "0.1.0"
+description = "Is market-making on Polymarket economically rational? A markout-based analysis."
+readme = "README.md"
+authors = [
+    { name = "avdhesh.eth", email = "avdhesh06042003charjan@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "huggingface-hub>=1.11.0",
+    "kaleido>=1.2.0",
+    "matplotlib>=3.10.8",
+    "numpy>=2.4.4",
+    "plotly>=6.7.0",
+    "polars>=1.0",
+    "pyarrow>=24.0.0",
+    "scipy>=1.17.1",
+]
+
+[project.scripts]
+pmm = "pmm.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.9,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.152.1",
+    "pytest>=9.0.3",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.15.11",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RET"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["slow: real-data integration tests (need data/raw/ populated)"]

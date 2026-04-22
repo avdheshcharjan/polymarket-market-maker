@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+data/raw/
+data/cache/
+*.parquet
+!tests/fixtures/*.parquet
+.DS_Store
+
+# keep planning/review notes private — docs/ is internal only.
+# sibling docs folders (docs/findings/, docs/ARCHITECTURE.md) are also
+# excluded. Generated findings are re-derivable from the code anyway.
+docs/
