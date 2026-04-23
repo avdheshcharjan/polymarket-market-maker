@@ -44,12 +44,24 @@ def main() -> int:
              abs(r["realized_pnl"] + r["mtm_pnl"] - r["total_pnl"]) < 1e-3
              for r in df.head(50).iter_rows(named=True)
          )),
-        # NOTE: we do NOT assert `spread_capture + holding_pnl == total_pnl`.
-        # On real quant.parquet data, 51% of source rows have
-        # price × token_amount != usd_amount (fields are recorded
-        # independently from blockchain events). The decomposition identity
-        # holds when those fields agree but breaks when they don't. See
-        # docs/findings/ methodology note.
+        # INVALID ON THIS DATASET: we do NOT assert
+        # `spread_capture + holding_pnl == total_pnl`.
+        #
+        # Source data (quant.parquet) has price, token_amount, and usd_amount
+        # as three independent fields. On ~51% of real rows:
+        # abs(price * token_amount - usd_amount) / usd_amount > 1%.
+        # Those fields are NOT internally consistent.
+        #
+        # The PnL decomposition formulas (spread_capture uses
+        # price * yes_amount; realized_pnl uses usd_amount directly) assume
+        # they ARE consistent. When they aren't, the identity
+        # spread_capture + holding_pnl = total_pnl fails by O(100%) on real
+        # data. Our synthetic fixture enforces the identity via usdc = price
+        # * yes, which is why equivalence tests pass at fixture scale.
+        #
+        # Consequence: spread_capture and holding_pnl columns in the
+        # scorecard are UNRELIABLE on real Polymarket data. Report only
+        # total_pnl, realized_pnl, and mtm_pnl. See methodology note.
     ]
 
     print(f"scorecard: {SCORECARD}")
