@@ -135,6 +135,12 @@ Full test suite (43 tests, unit + property + cross-engine equivalence): `uv run 
 
 ## Author note
 
-This project was built to demonstrate practical interest in on-chain market microstructure and to produce a portfolio-grade artifact for a Wintermute DeFi application. The code, tests, and this finding are the deliverable; the process (four real-data pipeline crashes on a 16 GB laptop before landing a working run) is documented in the commit history and [`TODOS.md`](../../TODOS.md).
+The process (four real-data pipeline crashes on a 16 GB laptop before landing a working run) is documented in the commit history and [`TODOS.md`](../../TODOS.md).
 
-The finding itself is less a novel claim than an empirical confirmation: on Polymarket's on-chain CLOB, adverse-selection markouts are systematically positive and maker-sophistication stratification is real, monotonic, and large enough to matter. What would make this a stronger story: repeating the analysis with a resting-book reconstruction (to measure quoted vs realized spread) and including market-classification metadata (resolution category, time-to-resolution) to isolate which market types reward which maker strategies. Both are tractable follow-ups.
+The finding itself is less a novel claim than an empirical confirmation: on Polymarket's on-chain CLOB, adverse-selection markouts are systematically positive and maker-sophistication stratification is real, monotonic, and large enough to matter.
+
+**Follow-up work.** Two extensions were identified as natural next steps:
+
+1. **Resting-book reconstruction** to separate quoted spread from realized markout. *Status: blocked by dataset.* `SII-WANGZJ/Polymarket_data` contains fill events only — no OrderPlaced / OrderCancelled streams, and no quote snapshots. Implementing this requires a different data source, e.g., direct Polygon RPC log replay for the CTFExchange contract or a separately-maintained book-snapshot feed. Tractable but out of scope for this dataset.
+
+2. **Market-classification stratification** (resolution category, time-to-resolution) to isolate which market types reward which strategies. *Status: implemented.* See [Finding 2: markouts by market category and time-to-resolution](02-markouts-by-market-context.md).

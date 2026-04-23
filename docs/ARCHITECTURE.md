@@ -66,6 +66,18 @@ numbers being defensible to a quantitative-trading reviewer.
   └──────────────┬─────────────┘
                  ▼
   docs/findings/01-markouts-by-decile.png
+
+
+  scripts/finding_02.py (standalone, reads quant.parquet + markets.parquet)
+    │
+    ├─ Stage A: canonical projection + min-fills filter
+    ├─ Stage B: narrow right-side cache for ASOF
+    ├─ Stage C: ASOF LEFT JOIN at horizon = 600s
+    └─ Stage D: join markets metadata, categorize, bucket by
+               time-to-resolution, volume-weighted aggregate
+    ▼
+  docs/findings/02-markouts-by-market-context.png
+  data/cache/markouts_by_market_context.parquet
 ```
 
 ---
@@ -314,6 +326,7 @@ All pipeline state is captured in:
 - `pyproject.toml` + `uv.lock` (dependency graph)
 - `src/pmm/metrics/runner.py` (HORIZONS, MID_WINDOW_SECONDS, DuckDB settings)
 - `scripts/finding_01.py` (PUBLISHED_HORIZONS, chart styling)
+- `scripts/finding_02.py` (CATEGORY_KEYWORDS for the event_slug classifier, time-to-resolution buckets)
 - `tests/fixtures/canonical_small.parquet` + `tests/fixtures/build_fixtures.py`
   (fixture generator is deterministic: `seed=42` via numpy default_rng)
 

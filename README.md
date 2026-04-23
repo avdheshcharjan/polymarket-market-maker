@@ -12,6 +12,11 @@ at every horizon (10 s / 1 min / 10 min). Stratification is monotonic with an
 ~85× gap between the bottom and top decile at the 10-minute horizon, and a sharp
 discontinuity at D7 → D8 that looks like a step change in maker sophistication.
 
+**Follow-up:** [Finding 2](docs/findings/02-markouts-by-market-context.md) re-stratifies
+those markouts by market category (politics / sports / crypto / macro / short-horizon
+price bets) and time-to-resolution at fill — isolating which market types reward
+which maker strategies.
+
 ## Data limitations (read first)
 
 This is an on-chain-only view. It excludes off-chain cancellations, quote history,
@@ -67,6 +72,7 @@ uv run python scripts/finding_01.py
 ├── scripts/
 │   ├── inspect_schema.py        Remote schema check against Hugging Face (no full download)
 │   ├── finding_01.py            Generates docs/findings/01-markouts-by-decile.png
+│   ├── finding_02.py            Generates docs/findings/02-markouts-by-market-context.png (needs markets.parquet)
 │   └── smoke_real.py            Post-run invariant checks on real scorecard
 ├── tests/                       43 tests: unit + property (hypothesis) + cross-engine equivalence
 └── docs/
