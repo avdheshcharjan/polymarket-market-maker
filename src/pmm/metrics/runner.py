@@ -330,60 +330,60 @@ def _run_duckdb(
     _log_stage("stage2 right-side cache", t0)
 
     # ------------------------------------------------------------------
-    # Stage 3: all 5 markouts in one SELECT using forward-ASOF semantics.
+    # Stage 3: compute markouts one horizon at a time, writing a new
+    # intermediate parquet per pass and deleting the prior one.
     #
-    # ASOF LEFT JOIN with `r.future_ts >= t.timestamp + 1` picks the smallest
-    # future_ts strictly greater than t.timestamp. This avoids the self-match
-    # bug where a row's own timestamp would be matched as its "future":
-    # backward-ASOF on `r.future_ts <= t.timestamp + h` would pick self first,
-    # discarding a genuinely later fill that also lies within the horizon.
+    # Why staged, not a single SELECT with 5 ASOFs: at 482M+ rows each ASOF
+    # builds a hash table against the right-side parquet. DuckDB spills
+    # those hash tables to its temp directory. Five ASOFs running
+    # concurrently means five hash tables materializing simultaneously,
+    # plus the final output. Total peak disk exceeded 70 GB on the
+    # real-data run. Staging keeps peak at ~2 × (one intermediate).
     #
-    # The CASE expression then filters out matches outside the horizon
-    # (future_ts > timestamp + h) or missing entirely (no strictly-later fill
-    # in the market). See eng-review finding 6.
+    # Correctness: same forward-ASOF semantics as before. `r.future_ts >=
+    # t.timestamp + 1` picks the smallest strictly-later future fill;
+    # the CASE discards matches outside the horizon.
     # ------------------------------------------------------------------
-    asof_joins = "\n".join(
-        f"""
-        ASOF LEFT JOIN (
-            SELECT market_id, future_ts, future_price
-            FROM read_parquet('{right_side_path}')
-        ) r{i}
-        ON t.market_id = r{i}.market_id AND t.timestamp + 1 <= r{i}.future_ts
-        """
-        for i in range(len(HORIZONS))
-    )
-    markout_case_exprs = ",\n".join(
-        f"""
-        CASE
-            WHEN r{i}.future_ts IS NULL OR r{i}.future_ts > t.timestamp + {h} THEN NULL
-            WHEN t.maker_side = 'BUY_YES'
-                THEN (r{i}.future_price - t.price) * t.yes_amount
-            ELSE (t.price - r{i}.future_price) * t.yes_amount
-        END AS markout_{h}s
-        """
-        for i, h in enumerate(HORIZONS)
-    )
-    t0 = time.monotonic()
-    with_markouts_path = tmp_dir / "stage3_with_markouts.parquet"
-    con.execute(f"""
-        COPY (
-            SELECT
-                t.maker,
-                t.market_id,
-                t.timestamp,
-                t.price,
-                t.yes_amount,
-                t.usdc_amount,
-                t.maker_side,
-                t.mid,
-                {markout_case_exprs}
-            FROM read_parquet('{with_mid_path}') t
-            {asof_joins}
-        ) TO '{with_markouts_path}' (FORMAT PARQUET)
-    """)
-    with_mid_path.unlink()
-    right_side_path.unlink()
-    _log_stage("stage3 markouts (5 ASOFs)", t0)
+    # Drop `mid` after the first stage-3 pass — the final aggregation needs
+    # `mid` on every row, but we can carry it through just one intermediate
+    # by doing the horizon_1s pass with `mid` and all subsequent passes
+    # without rewriting it. Simpler: keep `mid` in all stage-3 intermediates
+    # because it's 8 bytes × 482M = ~4 GB, well below the disk delta
+    # between monster-CTE and staged.
+    current_path = with_mid_path
+    for idx, h in enumerate(HORIZONS):
+        t0 = time.monotonic()
+        next_path = tmp_dir / f"stage3_markout_{h}s.parquet"
+        con.execute(f"""
+            COPY (
+                SELECT
+                    t.*,
+                    CASE
+                        WHEN r.future_ts IS NULL
+                            OR r.future_ts > t.timestamp + {h} THEN NULL
+                        WHEN t.maker_side = 'BUY_YES'
+                            THEN (r.future_price - t.price) * t.yes_amount
+                        ELSE (t.price - r.future_price) * t.yes_amount
+                    END AS markout_{h}s
+                FROM read_parquet('{current_path}') t
+                ASOF LEFT JOIN (
+                    SELECT market_id, future_ts, future_price
+                    FROM read_parquet('{right_side_path}')
+                ) r
+                ON t.market_id = r.market_id
+                AND t.timestamp + 1 <= r.future_ts
+            ) TO '{next_path}' (FORMAT PARQUET)
+        """)
+        # Delete the prior intermediate before continuing so peak disk stays
+        # bounded at ~2 × (one intermediate). Skip deleting with_mid_path on
+        # iteration 0 because we still need it for final_mid (already written).
+        if idx > 0:
+            current_path.unlink(missing_ok=True)
+        else:
+            with_mid_path.unlink(missing_ok=True)
+        current_path = next_path
+        _log_stage(f"stage3 markout_{h}s", t0)
+    with_markouts_path = current_path
 
     # ------------------------------------------------------------------
     # Stage 4: final aggregation. Join final_mid in, compute signed PnL
