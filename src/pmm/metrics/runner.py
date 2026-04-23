@@ -25,7 +25,11 @@ from pmm.metrics.midprice import attach_rolling_mid
 from pmm.source import CANONICAL_COLUMNS, to_canonical_lazy
 from pmm.validate import validate_canonical
 
-HORIZONS = (1, 10, 60, 600, 3600)
+# 1-hour horizon (3600s) excluded: the 5th ASOF consistently exhausts disk on
+# a 16GB/66GB-free laptop. Many Polymarket markets also resolve within the
+# hour, so longer horizons are dominated by resolution events rather than
+# adverse selection. See TODOS.md to revisit on bigger hardware.
+HORIZONS = (1, 10, 60, 600)
 MID_WINDOW_SECONDS = 300
 DUCKDB_THRESHOLD_BYTES = 1_000_000_000  # 1 GB; anything bigger goes through DuckDB
 
@@ -329,29 +333,35 @@ def _run_duckdb(
     """)
     _log_stage("stage2 right-side cache", t0)
 
+    # Free with_mid_path before stage 3 begins. final_mid was already computed
+    # (line ~306) and the right-side copy is on disk. The first ASOF of stage 3
+    # reads from with_mid_path only as its LEFT side — but we'll switch it to
+    # read from a fresh `current_path` that starts equal to with_mid_path. So
+    # we need with_mid_path on disk through the FIRST stage-3 iteration, then
+    # the first ASOF's output replaces it.
+    #
+    # Therefore: unlink with_mid_path AFTER the first iteration, delete
+    # current_path after every subsequent iteration. This is what the loop
+    # below does. Keeping the decision local to the loop keeps the reader
+    # from having to track intermediate file lifetimes across the function.
+
     # ------------------------------------------------------------------
     # Stage 3: compute markouts one horizon at a time, writing a new
     # intermediate parquet per pass and deleting the prior one.
     #
-    # Why staged, not a single SELECT with 5 ASOFs: at 482M+ rows each ASOF
+    # Why staged, not a single SELECT with 4 ASOFs: at 300M+ rows each ASOF
     # builds a hash table against the right-side parquet. DuckDB spills
-    # those hash tables to its temp directory. Five ASOFs running
-    # concurrently means five hash tables materializing simultaneously,
-    # plus the final output. Total peak disk exceeded 70 GB on the
-    # real-data run. Staging keeps peak at ~2 × (one intermediate).
+    # those hash tables to its temp directory. Several ASOFs concurrently
+    # means several hash tables materializing simultaneously, plus the
+    # final output. Total peak disk exceeded 70 GB on the real-data run
+    # with 5 horizons. Staging keeps peak at ~2 × (one intermediate).
     #
-    # Correctness: same forward-ASOF semantics as before. `r.future_ts >=
-    # t.timestamp + 1` picks the smallest strictly-later future fill;
-    # the CASE discards matches outside the horizon.
+    # Correctness: forward-ASOF semantics. `r.future_ts >= t.timestamp + 1`
+    # picks the smallest strictly-later future fill; the CASE discards
+    # matches outside the horizon.
     # ------------------------------------------------------------------
-    # Drop `mid` after the first stage-3 pass — the final aggregation needs
-    # `mid` on every row, but we can carry it through just one intermediate
-    # by doing the horizon_1s pass with `mid` and all subsequent passes
-    # without rewriting it. Simpler: keep `mid` in all stage-3 intermediates
-    # because it's 8 bytes × 482M = ~4 GB, well below the disk delta
-    # between monster-CTE and staged.
     current_path = with_mid_path
-    for idx, h in enumerate(HORIZONS):
+    for h in HORIZONS:
         t0 = time.monotonic()
         next_path = tmp_dir / f"stage3_markout_{h}s.parquet"
         con.execute(f"""
@@ -375,12 +385,10 @@ def _run_duckdb(
             ) TO '{next_path}' (FORMAT PARQUET)
         """)
         # Delete the prior intermediate before continuing so peak disk stays
-        # bounded at ~2 × (one intermediate). Skip deleting with_mid_path on
-        # iteration 0 because we still need it for final_mid (already written).
-        if idx > 0:
-            current_path.unlink(missing_ok=True)
-        else:
-            with_mid_path.unlink(missing_ok=True)
+        # bounded at ~2 × (one intermediate). On iteration 0, the prior
+        # intermediate IS with_mid_path (~13 GB on real data), so unlinking it
+        # here reclaims that space before the next ASOF starts.
+        current_path.unlink(missing_ok=True)
         current_path = next_path
         _log_stage(f"stage3 markout_{h}s", t0)
     with_markouts_path = current_path

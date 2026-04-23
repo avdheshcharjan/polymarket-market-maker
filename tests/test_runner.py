@@ -26,7 +26,6 @@ def test_run_metrics_writes_scorecard(tmp_path, fixtures_dir):
         "markout_10s",
         "markout_60s",
         "markout_600s",
-        "markout_3600s",
     }
     assert required.issubset(set(df.columns))
     # Fixture has 20 makers; some self-match filtering happens only on real

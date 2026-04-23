@@ -25,7 +25,7 @@ import polars as pl
 
 def markouts_per_fill(
     lf: pl.LazyFrame,
-    horizons: Iterable[int] = (1, 10, 60, 600, 3600),
+    horizons: Iterable[int] = (1, 10, 60, 600),
 ) -> pl.LazyFrame:
     """Attach `markout_{h}s` columns to each fill, one per horizon.
 
@@ -95,7 +95,7 @@ def markouts_per_fill(
 
 def markouts_by_decile(
     lf: pl.LazyFrame,
-    horizons: Iterable[int] = (1, 10, 60, 600, 3600),
+    horizons: Iterable[int] = (1, 10, 60, 600),
 ) -> pl.LazyFrame:
     """Mean + volume-weighted mean markout per (volume_decile, horizon).
 

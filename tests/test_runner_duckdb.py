@@ -38,7 +38,6 @@ def test_duckdb_writes_scorecard(tmp_path, fixtures_dir):
         "markout_10s",
         "markout_60s",
         "markout_600s",
-        "markout_3600s",
     }
     assert required.issubset(set(df.columns))
 
@@ -152,7 +151,7 @@ def test_equivalence_markouts_match_within_tolerance(tmp_path, fixtures_dir):
     # Markouts depend on the rolling mid only indirectly (they compare fill
     # price to future fill price, not to mid). Should match to floating-point
     # precision.
-    for h in (1, 10, 60, 600, 3600):
+    for h in (1, 10, 60, 600):
         col = f"markout_{h}s"
         p_vals = polars_sc[col].to_list()
         d_vals = duckdb_sc[col].to_list()
