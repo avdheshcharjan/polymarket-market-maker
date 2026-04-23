@@ -110,7 +110,7 @@ Running the full dataset with all 5 horizons and no min-fills filter would requi
 
 ```bash
 # 1. Clone and install
-git clone https://github.com/<user>/polymarket-market-maker.git
+git clone https://github.com/avdheshcharjan/polymarket-market-maker.git
 cd polymarket-market-maker
 uv sync
 

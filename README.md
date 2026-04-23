@@ -27,7 +27,7 @@ more caveats in the [finding writeup](docs/findings/01-markouts-by-decile.md#dat
 Prereqs: `uv`, ≥ 80 GB free disk, ≥ 16 GB RAM, internet for the download.
 
 ```bash
-git clone https://github.com/<user>/polymarket-market-maker.git
+git clone https://github.com/avdheshcharjan/polymarket-market-maker.git
 cd polymarket-market-maker
 uv sync
 
