@@ -1,4 +1,5 @@
 """Generate a small synthetic canonical-schema fixture for unit tests."""
+
 from __future__ import annotations
 
 from pathlib import Path

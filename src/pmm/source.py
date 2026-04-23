@@ -6,18 +6,19 @@ fallback) into the canonical schema.
 
 quant.parquet column semantics documented in docs/SCHEMA.md.
 """
+
 from __future__ import annotations
 
 import polars as pl
 
 CANONICAL_COLUMNS = (
-    "maker",        # str, lowercase address
-    "market_id",    # str, on-chain condition id
-    "price",        # float, USDC per YES, in (0, 1)
-    "yes_amount",   # float, YES tokens traded
+    "maker",  # str, lowercase address
+    "market_id",  # str, on-chain condition id
+    "price",  # float, USDC per YES, in (0, 1)
+    "yes_amount",  # float, YES tokens traded
     "usdc_amount",  # float, USDC leg size
-    "timestamp",    # int64, unix seconds
-    "maker_side",   # str, "BUY_YES" or "SELL_YES"
+    "timestamp",  # int64, unix seconds
+    "maker_side",  # str, "BUY_YES" or "SELL_YES"
 )
 
 
@@ -81,16 +82,12 @@ def _from_quant_lazy(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def _from_orderfilled_lazy(lf: pl.LazyFrame) -> pl.LazyFrame:
-    YES, USDC = "yes", "usdc"
-    maker_delivers_yes = pl.col("maker_asset_id") == YES
+    yes_asset, usdc_asset = "yes", "usdc"
+    maker_delivers_yes = pl.col("maker_asset_id") == yes_asset
     return (
         lf.filter(
-            (
-                (pl.col("maker_asset_id") == YES) & (pl.col("taker_asset_id") == USDC)
-            )
-            | (
-                (pl.col("maker_asset_id") == USDC) & (pl.col("taker_asset_id") == YES)
-            )
+            ((pl.col("maker_asset_id") == yes_asset) & (pl.col("taker_asset_id") == usdc_asset))
+            | ((pl.col("maker_asset_id") == usdc_asset) & (pl.col("taker_asset_id") == yes_asset))
         )
         .with_columns(
             pl.col("maker").str.to_lowercase().alias("maker"),

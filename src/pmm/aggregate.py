@@ -1,4 +1,5 @@
 """Per-maker base aggregations. Lazy throughout."""
+
 from __future__ import annotations
 
 import polars as pl
@@ -20,16 +21,12 @@ def per_maker_base(lf: pl.LazyFrame) -> pl.LazyFrame:
             pl.col("timestamp").max().alias("last_fill_ts"),
         )
         .with_columns(
-            ((pl.col("last_fill_ts") - pl.col("first_fill_ts")) / 86400.0).alias(
-                "active_days"
-            ),
+            ((pl.col("last_fill_ts") - pl.col("first_fill_ts")) / 86400.0).alias("active_days"),
         )
     )
 
     return agg.with_columns(
-        (
-            (pl.col("usdc_volume").rank("ordinal") - 1) / pl.len() * 10
-        )
+        ((pl.col("usdc_volume").rank("ordinal") - 1) / pl.len() * 10)
         .floor()
         .clip(0, 9)
         .cast(pl.Int64)

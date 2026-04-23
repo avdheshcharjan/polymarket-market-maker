@@ -7,6 +7,7 @@ Exits:
   0 — schema looks usable for maker-stratified analysis
   2 — missing maker address or taker/side flag (pivot required)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -44,14 +45,21 @@ def inspect_remote(filename: str) -> dict:
         ),
         "price": bool(cols & {"price", "price_yes", "execution_price"}),
         "size_or_amount": bool(
-            cols & {"size", "amount", "usdc_amount", "yes_amount",
-                    "usd_amount", "token_amount",
-                    "maker_amount_filled", "taker_amount_filled"}
+            cols
+            & {
+                "size",
+                "amount",
+                "usdc_amount",
+                "yes_amount",
+                "usd_amount",
+                "token_amount",
+                "maker_amount_filled",
+                "taker_amount_filled",
+            }
         ),
         "timestamp": bool(cols & {"timestamp", "ts", "block_time", "time"}),
         "market_id": bool(
-            cols & {"market_id", "condition_id", "conditionId", "market",
-                    "asset_id", "token_id"}
+            cols & {"market_id", "condition_id", "conditionId", "market", "asset_id", "token_id"}
         ),
     }
 
@@ -88,10 +96,7 @@ def main() -> int:
         )
         return 2
     if not needs["taker_flag"]:
-        print(
-            "WARNING: no maker/taker flag. "
-            "PnL decomposition is unreliable without it."
-        )
+        print("WARNING: no maker/taker flag. PnL decomposition is unreliable without it.")
         return 2
     return 0
 

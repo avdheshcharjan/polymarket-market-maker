@@ -33,7 +33,16 @@ def test_rolling_mid_preserves_all_canonical_columns():
         }
     )
     out = attach_rolling_mid(df.lazy(), window_seconds=60).collect()
-    for col in ("market_id", "timestamp", "price", "yes_amount", "usdc_amount", "maker", "maker_side"):
+    expected = (
+        "market_id",
+        "timestamp",
+        "price",
+        "yes_amount",
+        "usdc_amount",
+        "maker",
+        "maker_side",
+    )
+    for col in expected:
         assert col in out.columns
     assert "mid" in out.columns
 

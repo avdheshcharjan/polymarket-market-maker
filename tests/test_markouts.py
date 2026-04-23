@@ -63,9 +63,7 @@ def test_markouts_by_decile_returns_one_row_per_decile_horizon(canonical_small):
     from pmm.aggregate import per_maker_base
 
     base = per_maker_base(canonical_small.lazy()).collect()
-    lf = canonical_small.lazy().join(
-        base.lazy().select("maker", "volume_decile"), on="maker"
-    )
+    lf = canonical_small.lazy().join(base.lazy().select("maker", "volume_decile"), on="maker")
     out = markouts_by_decile(lf, horizons=(1, 10, 60)).collect()
     # ≤ 10 deciles × 3 horizons = 30 rows max
     assert out.height <= 30
@@ -88,7 +86,16 @@ def test_markouts_per_fill_preserves_original_columns():
     )
     out = markouts_per_fill(df.lazy(), horizons=(5, 10)).collect()
     # Every canonical column should be intact, plus two markout_{h}s columns.
-    for col in ("maker", "market_id", "timestamp", "price", "yes_amount", "usdc_amount", "maker_side"):
+    expected = (
+        "maker",
+        "market_id",
+        "timestamp",
+        "price",
+        "yes_amount",
+        "usdc_amount",
+        "maker_side",
+    )
+    for col in expected:
         assert col in out.columns
     assert "markout_5s" in out.columns
     assert "markout_10s" in out.columns

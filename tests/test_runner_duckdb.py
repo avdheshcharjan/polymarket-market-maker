@@ -1,11 +1,11 @@
 """Tests for the DuckDB metrics engine path and Polars↔DuckDB equivalence."""
+
 from __future__ import annotations
 
 import polars as pl
 import pytest
 
 from pmm.metrics.runner import run_metrics
-
 
 # ---------------------------------------------------------------------------
 # DuckDB happy-path tests (fixture-scale)
@@ -139,7 +139,7 @@ def test_equivalence_exact_columns(tmp_path, fixtures_dir):
     for col in exact_cols:
         p_vals = polars_sc[col].to_list()
         d_vals = duckdb_sc[col].to_list()
-        for p, d in zip(p_vals, d_vals):
+        for p, d in zip(p_vals, d_vals, strict=True):
             if isinstance(p, float) and isinstance(d, float):
                 assert abs(p - d) < 1e-6, f"col {col} differs: polars={p}, duckdb={d}"
             else:
@@ -155,7 +155,7 @@ def test_equivalence_markouts_match_within_tolerance(tmp_path, fixtures_dir):
         col = f"markout_{h}s"
         p_vals = polars_sc[col].to_list()
         d_vals = duckdb_sc[col].to_list()
-        for p, d in zip(p_vals, d_vals):
+        for p, d in zip(p_vals, d_vals, strict=True):
             if p is None and d is None:
                 continue
             assert p is not None and d is not None, (
@@ -170,17 +170,13 @@ def test_equivalence_decomposition_split_drifts_but_sum_is_exact(tmp_path, fixtu
     """
     polars_sc, duckdb_sc = _collect_scorecards(tmp_path, fixtures_dir)
     for row_p, row_d in zip(
-        polars_sc.iter_rows(named=True), duckdb_sc.iter_rows(named=True)
+        polars_sc.iter_rows(named=True),
+        duckdb_sc.iter_rows(named=True),
+        strict=True,
     ):
         # Sum identity holds in each engine independently.
-        assert (
-            abs(row_p["spread_capture"] + row_p["holding_pnl"] - row_p["total_pnl"])
-            < 1e-6
-        )
-        assert (
-            abs(row_d["spread_capture"] + row_d["holding_pnl"] - row_d["total_pnl"])
-            < 1e-6
-        )
+        assert abs(row_p["spread_capture"] + row_p["holding_pnl"] - row_p["total_pnl"]) < 1e-6
+        assert abs(row_d["spread_capture"] + row_d["holding_pnl"] - row_d["total_pnl"]) < 1e-6
         # And total_pnl matches cross-engine.
         assert abs(row_p["total_pnl"] - row_d["total_pnl"]) < 1e-6
 

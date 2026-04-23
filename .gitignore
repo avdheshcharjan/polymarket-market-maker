@@ -10,10 +10,10 @@ data/cache/
 !tests/fixtures/*.parquet
 .DS_Store
 
-# keep planning/review notes private. We ignore each private subdir of docs/
+# Keep planning/review notes private. We ignore each private subdir of docs/
 # explicitly (rather than the whole docs/) because a parent-dir ignore prevents
 # git from recursing into children, which blocks `!` allow-list overrides.
-# docs/findings/ is the public portfolio output (chart + writeup) and ships.
+# Public (ship to GitHub):  docs/findings/, docs/ARCHITECTURE.md
+# Private (local only):     docs/plans/, docs/SCHEMA.md
 docs/plans/
 docs/SCHEMA.md
-docs/ARCHITECTURE.md

@@ -4,6 +4,7 @@ Used as the reference mid in both markouts and PnL. VWAP over a trailing
 time window avoids the "mid is the same as the fill price" tautology that
 would zero out spread_capture.
 """
+
 from __future__ import annotations
 
 import polars as pl

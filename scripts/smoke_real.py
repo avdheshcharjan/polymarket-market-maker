@@ -4,6 +4,7 @@ Run after `uv run pmm metrics` against real quant.parquet. Asserts that the
 output numbers are in believable ranges — catches sign-flip bugs in the
 taker-side interpretation, silent pipeline failures, and misconfigurations.
 """
+
 from __future__ import annotations
 
 import sys
@@ -25,8 +26,9 @@ def main() -> int:
     total_vol = float(df["usdc_volume"].sum())
     top10_share = float(df.head(10)["usdc_volume"].sum() / total_vol) if total_vol > 0 else 0.0
     deciles_present = df["volume_decile"].n_unique()
-    max_mkt_10s = float(df["markout_10s"].max()) if df["markout_10s"].null_count() < df.height else float("nan")
-    min_mkt_10s = float(df["markout_10s"].min()) if df["markout_10s"].null_count() < df.height else float("nan")
+    has_mkt_10s = df["markout_10s"].null_count() < df.height
+    max_mkt_10s = float(df["markout_10s"].max()) if has_mkt_10s else float("nan")
+    min_mkt_10s = float(df["markout_10s"].min()) if has_mkt_10s else float("nan")
 
     checks: list[tuple[str, bool]] = [
         ("total usdc volume > 0", total_vol > 0),
@@ -36,14 +38,15 @@ def main() -> int:
         # markout_Ns is summed over yes_amount per fill, then averaged across a
         # maker's fills. For a single fill it's bounded by |price - mid| * yes_amount;
         # the average across fills lives in a wider range. Just assert finiteness.
-        ("markout_10s is finite on top 50",
-         df.head(50)["markout_10s"].is_finite().all()),
+        ("markout_10s is finite on top 50", df.head(50)["markout_10s"].is_finite().all()),
         ("at least 8 of 10 deciles present", deciles_present >= 8),
-        ("PnL sum identity: realized + mtm ≈ total (top 50)",
-         all(
-             abs(r["realized_pnl"] + r["mtm_pnl"] - r["total_pnl"]) < 1e-3
-             for r in df.head(50).iter_rows(named=True)
-         )),
+        (
+            "PnL sum identity: realized + mtm ≈ total (top 50)",
+            all(
+                abs(r["realized_pnl"] + r["mtm_pnl"] - r["total_pnl"]) < 1e-3
+                for r in df.head(50).iter_rows(named=True)
+            ),
+        ),
         # INVALID ON THIS DATASET: we do NOT assert
         # `spread_capture + holding_pnl == total_pnl`.
         #

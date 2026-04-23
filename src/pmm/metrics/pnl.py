@@ -20,6 +20,7 @@ Inputs to pnl_decomposition(lf, final_mid_per_market):
 `mid` is the reference mid at each fill, supplied upstream by a rolling
 estimator (see pmm.metrics.midprice). Tests pass it explicitly.
 """
+
 from __future__ import annotations
 
 import polars as pl
@@ -74,7 +75,5 @@ def pnl_decomposition(
             pl.col("_hp_contrib").sum().alias("holding_pnl"),
             pl.col("_signed_yes").sum().alias("final_inventory_yes"),
         )
-        .with_columns(
-            (pl.col("realized_pnl") + pl.col("mtm_pnl")).alias("total_pnl")
-        )
+        .with_columns((pl.col("realized_pnl") + pl.col("mtm_pnl")).alias("total_pnl"))
     )

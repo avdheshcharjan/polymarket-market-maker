@@ -16,6 +16,7 @@ Using last-trade-price as a mid proxy introduces a small direction bias (the
 observed price incorporates aggressor side). Documented in the methodology
 note. No order-book snapshot is available in the dataset.
 """
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -39,14 +40,11 @@ def markouts_per_fill(
     base_cols = lf.collect_schema().names()
 
     # Lookup table of (market_id, future_ts, future_price) sorted for as-of join.
-    future_prices = (
-        lf.select(
-            "market_id",
-            pl.col("timestamp").alias("future_ts"),
-            pl.col("price").alias("future_price"),
-        )
-        .sort(["market_id", "future_ts"])
-    )
+    future_prices = lf.select(
+        "market_id",
+        pl.col("timestamp").alias("future_ts"),
+        pl.col("price").alias("future_price"),
+    ).sort(["market_id", "future_ts"])
 
     # Use forward-asof semantics: find the SMALLEST `future_ts >= timestamp + 1`,
     # i.e. the nearest genuinely later fill. Then check it lies within horizon
@@ -62,12 +60,9 @@ def markouts_per_fill(
     out = lf.sort(["market_id", "timestamp"])
     for h in horizons:
         col = f"markout_{h}s"
-        raw_markout = (
-            pl.when(pl.col("maker_side") == "BUY_YES")
-            .then(pl.col("future_price") - pl.col("price"))
-            .otherwise(pl.col("price") - pl.col("future_price"))
-            * pl.col("yes_amount")
-        )
+        raw_markout = pl.when(pl.col("maker_side") == "BUY_YES").then(
+            pl.col("future_price") - pl.col("price")
+        ).otherwise(pl.col("price") - pl.col("future_price")) * pl.col("yes_amount")
         within_horizon = (
             pl.when(
                 pl.col("future_ts").is_not_null()
@@ -113,10 +108,9 @@ def markouts_by_decile(
             .group_by("volume_decile")
             .agg(
                 pl.col(col).mean().alias("mean_markout"),
-                (
-                    (pl.col(col) * pl.col("yes_amount")).sum()
-                    / pl.col("yes_amount").sum()
-                ).alias("vol_weighted_markout"),
+                ((pl.col(col) * pl.col("yes_amount")).sum() / pl.col("yes_amount").sum()).alias(
+                    "vol_weighted_markout"
+                ),
                 pl.len().alias("n_fills"),
             )
             .with_columns(pl.lit(h).alias("horizon_s"))

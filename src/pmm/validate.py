@@ -3,6 +3,7 @@
 Fail loud at the runner's entry. A silent missing column or empty dataset
 would produce a null-filled scorecard that looks plausible but isn't.
 """
+
 from __future__ import annotations
 
 import polars as pl

@@ -14,6 +14,7 @@ Two engines:
 Auto-default: source files larger than ``DUCKDB_THRESHOLD_BYTES`` use duckdb,
 smaller use polars. Callers can override with ``engine="polars"|"duckdb"``.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -65,6 +66,7 @@ def run_metrics(
 # Polars path (fixture-scale)
 # ---------------------------------------------------------------------------
 
+
 def _scan_canonical(source_file: Path, source_kind: str) -> pl.LazyFrame:
     raw = pl.scan_parquet(source_file)
     raw_cols = set(raw.collect_schema().names())
@@ -107,9 +109,7 @@ def _run_polars(source_file: Path, source_kind: str, cache_dir: Path) -> dict[st
         ((pl.col("final_mid") - pl.col("mid")) * signed_yes).alias("_hold_contrib"),
     )
 
-    markout_aggs = [
-        pl.col(f"markout_{h}s").mean().alias(f"markout_{h}s") for h in HORIZONS
-    ]
+    markout_aggs = [pl.col(f"markout_{h}s").mean().alias(f"markout_{h}s") for h in HORIZONS]
 
     scorecard = (
         enriched.group_by("maker")
@@ -129,9 +129,7 @@ def _run_polars(source_file: Path, source_kind: str, cache_dir: Path) -> dict[st
         )
         .with_columns(
             (pl.col("realized_pnl") + pl.col("mtm_pnl")).alias("total_pnl"),
-            (
-                (pl.col("usdc_volume").rank("ordinal") - 1) / pl.len() * 10
-            )
+            ((pl.col("usdc_volume").rank("ordinal") - 1) / pl.len() * 10)
             .floor()
             .clip(0, 9)
             .cast(pl.Int64)
@@ -152,6 +150,7 @@ def _run_polars(source_file: Path, source_kind: str, cache_dir: Path) -> dict[st
 # DuckDB path (production / real data)
 # ---------------------------------------------------------------------------
 
+
 def _run_duckdb(
     source_file: Path,
     source_kind: str,
@@ -166,8 +165,7 @@ def _run_duckdb(
         raise ValueError(f"unknown source_kind: {source_kind!r}")
     if source_kind == "orderfilled":
         raise NotImplementedError(
-            "DuckDB path only implemented for 'quant' source. "
-            "Use engine='polars' for orderfilled."
+            "DuckDB path only implemented for 'quant' source. Use engine='polars' for orderfilled."
         )
 
     tmp_dir = cache_dir / ".duckdb_tmp"
@@ -194,9 +192,7 @@ def _run_duckdb(
     con.execute("SET preserve_insertion_order=false")
 
     # Detect raw vs canonical schema.
-    schema = con.execute(
-        f"DESCRIBE SELECT * FROM read_parquet('{source_file}')"
-    ).fetchall()
+    schema = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{source_file}')").fetchall()
     col_names = {row[0] for row in schema}
     canonical_needed = not set(CANONICAL_COLUMNS).issubset(col_names)
 
@@ -272,13 +268,9 @@ def _run_duckdb(
         """)
 
     # Empty-input guard.
-    row_count = con.execute(
-        f"SELECT COUNT(*) FROM read_parquet('{canonical_path}')"
-    ).fetchone()[0]
+    row_count = con.execute(f"SELECT COUNT(*) FROM read_parquet('{canonical_path}')").fetchone()[0]
     if row_count == 0:
-        raise ValueError(
-            "canonical dataset is empty after filtering; refusing to compute metrics"
-        )
+        raise ValueError("canonical dataset is empty after filtering; refusing to compute metrics")
     _log_stage("stage1 canonical", t0, extra=f"{row_count:,} rows")
 
     # ------------------------------------------------------------------
@@ -398,9 +390,7 @@ def _run_duckdb(
     # contributions, group by maker, write scorecard.
     # ------------------------------------------------------------------
     t0 = time.monotonic()
-    markout_avg_exprs = ", ".join(
-        f"AVG(markout_{h}s) AS markout_{h}s" for h in HORIZONS
-    )
+    markout_avg_exprs = ", ".join(f"AVG(markout_{h}s) AS markout_{h}s" for h in HORIZONS)
     con.execute(f"""
         COPY (
             WITH enriched AS (
@@ -457,9 +447,7 @@ def _run_duckdb(
         ) TO '{out_path}' (FORMAT PARQUET)
     """)
 
-    row_count = con.execute(
-        f"SELECT COUNT(*) FROM read_parquet('{out_path}')"
-    ).fetchone()[0]
+    row_count = con.execute(f"SELECT COUNT(*) FROM read_parquet('{out_path}')").fetchone()[0]
     _log_stage("stage4 scorecard", t0, extra=f"{row_count:,} makers")
     con.close()
 
